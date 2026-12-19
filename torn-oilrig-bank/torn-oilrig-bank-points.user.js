@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Oil Rig Bank Points
 // @namespace    https://github.com/Resonatas/Torn-Scripts
-// @version      0.1.0
+// @version      0.2.0
 // @updateURL    https://raw.githubusercontent.com/Resonatas/Torn-Scripts/main/torn-oilrig-bank/torn-oilrig-bank-points.user.js
 // @downloadURL  https://raw.githubusercontent.com/Resonatas/Torn-Scripts/main/torn-oilrig-bank/torn-oilrig-bank-points.user.js
 // @description  Floating, hideable box on your job page: how many Oil Rig job points you have, how many 3-point bank purchases that buys, and how many hours / days that takes off your bank deposit.
@@ -26,7 +26,9 @@
   const POINTS_PER_PURCHASE = 3;
   const HOURS_PER_PURCHASE = 1;
   const COMPANY_NAME = 'Oil Rig';
-  const CACHE_MS = 60 * 1000;            // do not call the API more than once a minute
+  // Hard floor between API calls: page loads, Refresh and Save all share it,
+  // and so do other open tabs (the timestamp is stored, not kept in memory).
+  const COOLDOWN_MS = 60 * 1000;
   const ONLY_ON = () => /[?&]step=your\b/.test(location.search); // the job page
 
   if (!ONLY_ON()) return;
@@ -86,7 +88,13 @@
     const key = get('apiKey', '');
     if (!key) return null;
     const cached = get('cache', null);
-    if (!force && cached && Date.now() - cached.at < CACHE_MS) return cached;
+    const wait = cooldownLeft();
+    if (cached && (wait > 0 || !force) && Date.now() - cached.at < COOLDOWN_MS) return cached;
+    if (wait > 0) {
+      if (cached) return cached; // older result beats a call inside the cooldown
+      throw new Error('API cooldown: try again in ' + Math.ceil(wait / 1000) + 's');
+    }
+    set('lastCall', Date.now()); // stamped before the call, so errors count too
 
     const url = 'https://api.torn.com/user/?selections=jobpoints,money&comment=OilRigBank&key=' + encodeURIComponent(key);
     const j = await getJSON(url);
@@ -110,6 +118,10 @@
     return out;
   }
 
+  function cooldownLeft() {
+    return Math.max(0, (Number(get('lastCall', 0)) || 0) + COOLDOWN_MS - Date.now());
+  }
+
   // ----------------------------------------------------------------- styles
   const css = `
   #orb-box{position:fixed;z-index:99999;width:250px;background:#1f2329;color:#ddd;border:1px solid #444;
@@ -119,6 +131,7 @@
   #orb-head b{flex:1;color:#fff}
   #orb-head button,#orb-body button{background:#3a414b;color:#ddd;border:1px solid #555;border-radius:3px;cursor:pointer;font-size:11px;padding:2px 6px}
   #orb-head button:hover,#orb-body button:hover{background:#4a525e}
+  #orb-body button:disabled{opacity:.5;cursor:default;background:#3a414b}
   #orb-body{padding:8px}
   #orb-body .row{display:flex;justify-content:space-between;margin:3px 0}
   #orb-body .big{font-size:15px;font-weight:bold;color:#8fd18f;text-align:center;margin:6px 0}
@@ -255,7 +268,7 @@
   }
   setInterval(renderBank, 30 * 1000);
 
-  async function refresh(force) {
+  let refresh = async function (force) {
     $('orb-err').textContent = '';
     const key = get('apiKey', '');
     if (key) {
@@ -276,7 +289,7 @@
       $('orb-src').textContent = 'No data';
       $('orb-err').textContent = 'Click \u2699 to add an API key or type your points.';
     }
-  }
+  };
 
   $('orb-key').value = get('apiKey', '');
   const m = get('manualPoints', null);
@@ -292,7 +305,20 @@
     place(pos);
     refresh(true);
   };
-  $('orb-refresh').onclick = () => refresh(true);
+  $('orb-refresh').onclick = () => { if (cooldownLeft() <= 0) refresh(true); };
+
+  // Grey out Refresh with a countdown while the cooldown runs.
+  function updateRefreshBtn() {
+    const btn = $('orb-refresh');
+    const hasKey = !!get('apiKey', '');
+    const left = hasKey ? cooldownLeft() : 0;
+    btn.disabled = left > 0;
+    btn.textContent = left > 0 ? 'Refresh (' + Math.ceil(left / 1000) + 's)' : 'Refresh';
+    btn.title = left > 0 ? 'Limited to one API call per minute' : '';
+  }
+  setInterval(updateRefreshBtn, 1000);
+  const _refresh = refresh;
+  refresh = async f => { try { await _refresh(f); } finally { updateRefreshBtn(); } };
 
   refresh(false);
 })();
